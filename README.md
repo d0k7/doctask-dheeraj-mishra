@@ -1,0 +1,57 @@
+# Groundline
+
+Groundline turns a small pile of related vendor documents into a cited register, pauses for itemized human approval, and commits only the approved register rows. It is deliberately built around the failure modes that make document automation dangerous: untraceable claims, silent conflict resolution, lost work after a crash, and prompt instructions smuggled in as source content.
+
+## What works today
+
+- A real LangGraph StateGraph drives named `ingest -> classify -> extract -> conflict_check -> synthesize -> rules_check -> findings -> human_gate -> commit` stages.
+- Every stage decision is logged to `run_events` with duration and cost fields.
+- The durable run ledger persists source documents, facts with exact character spans, proposals, approvals and register-row hashes. Restarting the same `run_id` resumes from the next unfinished stage.
+- A human or a script can approve and reject proposals independently. A rejected finding does not discard approved register rows.
+- FastAPI and MCP expose matching ingest, review, approval and export actions.
+- Embedded source instructions are detected and raised as `security_alert` proposals. They are never read as system instructions.
+- `POST /runs/{run_id}/updates` creates a focused update batch. Only keys extracted from its new source are reconsidered; unchanged register-row hashes remain byte-identical, while contradictions become proposals for a human.
+- Nine offline tests prove kill and resume, concurrent isolation, prompt-injection handling, upload ingestion, and focused update behavior without a live model key.
+
+The accepted input format in this first slice is UTF-8 text documents. The extractor is deliberately conservative: only labelled facts become register rows, and every row has a source document plus a start and end character span. Unsupported prose is omitted rather than invented.
+
+## Run locally
+
+The complete local stack is one command when Docker is available:
+
+```powershell
+docker compose up --build
+```
+
+This starts PostgreSQL with pgvector, the FastAPI service at `http://localhost:8000`, and the React review desk at `http://localhost:5173`.
+
+For a lightweight test-only run without Docker:
+
+```powershell
+cd C:\Users\dheer\Downloads\groundline
+.\.venv\Scripts\python.exe -m pip install -e .
+$env:PYTHONPATH = "backend"
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --app-dir backend --reload
+```
+
+Create a run with `POST /runs` or upload source files through `POST /ingest/files`, start it through `POST /runs/{run_id}/execute`, inspect proposals at `GET /runs/{run_id}`, submit every per-item decision to `POST /runs/{run_id}/approvals`, then call `POST /runs/{run_id}/resume` to commit only approved register updates. Send new related sources to `POST /runs/{run_id}/updates` after a committed run. The MCP surface is available with `$env:PYTHONPATH="backend"; .\.venv\Scripts\python.exe -m app.mcp.server`.
+
+Run the verification suite:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q
+```
+
+## Architecture calls
+
+The graph is LangGraph because its topology is visible and executable, while the relational run ledger owns resumability and review semantics. A graph-only checkpoint can restore computation but is not a sufficient audit record for approvals or immutable output hashes. SQLite is the zero-config test adapter; Docker Compose runs the same store against PostgreSQL with pgvector. Embeddings are schema-ready but are not populated until the extraction model adapter is added, so vector retrieval is not yet a finished capability.
+
+No live LLM is in the proof path. The labelled-fact extractor proves the system’s safety and workflow behavior offline; a swappable model adapter is the next step for broad, mixed-format extraction. This is an intentional limitation, not a claim of general document understanding.
+
+## Synthetic scenarios
+
+`data/synthetic/` includes a clean matching contract and invoice, an amendment that disagrees with the invoice, and a document with an attempted prompt injection. All are fabricated.
+
+## Separate assigned SuperDocs build
+
+The public pull-request-ready implementation lives at `superdocs-builds/use-cases/d0k7/in-game-text-localization-kit`. It creates localization kits, validates returned translations locally, then uses the documented SuperDocs upload, review, approval and export workflow.

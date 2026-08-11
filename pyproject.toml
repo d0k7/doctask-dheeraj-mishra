@@ -1,0 +1,29 @@
+[project]
+name = "groundline"
+version = "0.1.0"
+description = "Grounded, resumable document analysis with human approval."
+requires-python = ">=3.11"
+dependencies = [
+  "fastapi>=0.141,<1",
+  "uvicorn[standard]>=0.52,<1",
+  "sqlalchemy>=2.0,<3",
+  "psycopg[binary]>=3.3,<4",
+  "langgraph>=1.2,<2",
+  "mcp>=2.0,<3",
+  "python-multipart>=0.0.32,<1",
+  "pypdf>=6.0,<7",
+]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+package-dir = {"" = "backend"}
+
+[tool.setuptools.packages.find]
+where = ["backend"]
+
+[tool.pytest.ini_options]
+pythonpath = ["backend"]
+testpaths = ["backend/tests"]

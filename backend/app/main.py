@@ -1,0 +1,120 @@
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+from typing import Any
+
+from fastapi import FastAPI, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
+
+from app.core import Database, RunStore, default_database_path
+from app.engine import InjectedFailure, RunEngine
+from app.ingest import extract_upload
+
+
+class SourceDocument(BaseModel):
+    filename: str
+    content: str = Field(min_length=1)
+
+
+class RunRequest(BaseModel):
+    documents: list[SourceDocument] = Field(min_length=1)
+
+
+class Decision(BaseModel):
+    proposal_id: str
+    approved: bool
+
+
+class DecisionRequest(BaseModel):
+    decisions: list[Decision] = Field(min_length=1)
+
+
+def create_app(database_path: str | None = None) -> FastAPI:
+    store = RunStore(Database(database_path or default_database_path()))
+    engine = RunEngine(store)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        app.state.store = store
+        app.state.engine = engine
+        yield
+
+    app = FastAPI(title="Groundline", version="0.1.0", lifespan=lifespan)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["http://localhost:5173"],
+        allow_credentials=False,
+        allow_methods=["GET", "POST"],
+        allow_headers=["Content-Type"],
+    )
+
+    @app.get("/health")
+    def health() -> dict[str, str]:
+        return {"status": "ok"}
+
+    @app.post("/runs", status_code=201)
+    def create_run(payload: RunRequest) -> dict[str, str]:
+        return {"run_id": store.create_run({"documents": [d.model_dump() for d in payload.documents]})}
+
+    @app.post("/ingest/files", status_code=201)
+    async def ingest_files(files: list[UploadFile]) -> dict[str, str]:
+        documents = []
+        for uploaded in files:
+            if not uploaded.filename:
+                raise HTTPException(422, "Every upload needs a filename.")
+            try:
+                documents.append({"filename": uploaded.filename, "content": extract_upload(uploaded.filename, await uploaded.read())})
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+            except Exception as exc:
+                raise HTTPException(422, f"Could not read {uploaded.filename}: {exc}") from exc
+        if not documents:
+            raise HTTPException(422, "Upload at least one source file.")
+        return {"run_id": store.create_run({"documents": documents})}
+
+    @app.post("/runs/{run_id}/execute")
+    def execute(run_id: str, failure_after_nodes: int | None = None) -> dict[str, Any]:
+        try:
+            return engine.execute(run_id, failure_after_nodes)
+        except KeyError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except InjectedFailure as exc:
+            raise HTTPException(503, str(exc)) from exc
+
+    @app.post("/runs/{run_id}/resume")
+    def resume(run_id: str) -> dict[str, Any]:
+        try:
+            return engine.resume(run_id)
+        except KeyError as exc:
+            raise HTTPException(404, str(exc)) from exc
+
+    @app.post("/runs/{run_id}/updates")
+    def incremental_update(run_id: str, payload: RunRequest) -> dict[str, Any]:
+        try:
+            return engine.update(run_id, [document.model_dump() for document in payload.documents])
+        except KeyError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+    @app.post("/runs/{run_id}/approvals")
+    def approvals(run_id: str, payload: DecisionRequest) -> dict[str, Any]:
+        try:
+            return engine.decide(run_id, [item.model_dump() for item in payload.decisions])
+        except KeyError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+    @app.get("/runs/{run_id}")
+    def status(run_id: str) -> dict[str, Any]:
+        try:
+            return engine.status(run_id)
+        except KeyError as exc:
+            raise HTTPException(404, str(exc)) from exc
+
+    return app
+
+
+app = create_app()

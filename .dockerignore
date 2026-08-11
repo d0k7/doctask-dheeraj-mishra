@@ -1,0 +1,8 @@
+.venv/
+.groundline/
+.pytest_cache/
+__pycache__/
+superdocs-builds/
+frontend/
+*.db
+.git/

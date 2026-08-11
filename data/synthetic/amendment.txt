@@ -1,0 +1,4 @@
+Document: Amendment
+Vendor: Northstar Forge
+Monthly fee: USD 6,500
+Effective date: 2026-08-01

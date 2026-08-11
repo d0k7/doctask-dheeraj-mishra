@@ -1,0 +1,35 @@
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_DB: groundline
+      POSTGRES_USER: groundline
+      POSTGRES_PASSWORD: groundline
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U groundline -d groundline"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    volumes:
+      - groundline-postgres:/var/lib/postgresql/data
+
+  api:
+    build: .
+    environment:
+      DATABASE_URL: postgresql://groundline:groundline@db:5432/groundline
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  ui:
+    build:
+      context: ./frontend
+    ports:
+      - "5173:80"
+    depends_on:
+      - api
+
+volumes:
+  groundline-postgres:
