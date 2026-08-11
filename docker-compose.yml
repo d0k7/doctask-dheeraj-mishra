@@ -6,7 +6,7 @@ services:
       POSTGRES_USER: groundline
       POSTGRES_PASSWORD: groundline
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U groundline -d groundline"]
+      test: ["CMD-SHELL", "pg_isready -U groundline -d groundline && psql -U groundline -d groundline -tAc 'SELECT 1' | grep -q 1"]
       interval: 5s
       timeout: 3s
       retries: 20
