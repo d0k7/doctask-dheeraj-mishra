@@ -95,6 +95,8 @@ class Database:
                 document_columns = {row[1] for row in conn.execute("PRAGMA table_info(documents)").fetchall()}
                 if "update_batch" not in run_columns:
                     conn.execute("ALTER TABLE runs ADD COLUMN update_batch INTEGER NOT NULL DEFAULT 0")
+                if "watch_enabled" not in run_columns:
+                    conn.execute("ALTER TABLE runs ADD COLUMN watch_enabled INTEGER NOT NULL DEFAULT 0")
                 if "update_batch" not in document_columns:
                     conn.execute("ALTER TABLE documents ADD COLUMN update_batch INTEGER NOT NULL DEFAULT 0")
                 if "embedding_json" not in document_columns:
@@ -137,6 +139,7 @@ SQLITE_SCHEMA = """
                     next_stage INTEGER NOT NULL DEFAULT 0,
                     inputs_json TEXT NOT NULL,
                     update_batch INTEGER NOT NULL DEFAULT 0,
+                    watch_enabled INTEGER NOT NULL DEFAULT 0,
                     version INTEGER NOT NULL DEFAULT 0,
                     created_at REAL NOT NULL,
                     updated_at REAL NOT NULL
@@ -202,6 +205,7 @@ POSTGRES_SCHEMA = """
                     next_stage INTEGER NOT NULL DEFAULT 0,
                     inputs_json TEXT NOT NULL,
                     update_batch INTEGER NOT NULL DEFAULT 0,
+                    watch_enabled INTEGER NOT NULL DEFAULT 0,
                     version INTEGER NOT NULL DEFAULT 0,
                     created_at DOUBLE PRECISION NOT NULL,
                     updated_at DOUBLE PRECISION NOT NULL
@@ -259,6 +263,7 @@ POSTGRES_SCHEMA = """
                     created_at DOUBLE PRECISION NOT NULL
                 );
                 ALTER TABLE runs ADD COLUMN IF NOT EXISTS update_batch INTEGER NOT NULL DEFAULT 0;
+                ALTER TABLE runs ADD COLUMN IF NOT EXISTS watch_enabled INTEGER NOT NULL DEFAULT 0;
                 ALTER TABLE documents ADD COLUMN IF NOT EXISTS update_batch INTEGER NOT NULL DEFAULT 0;
                 ALTER TABLE documents ADD COLUMN IF NOT EXISTS embedding_json TEXT;
 """
@@ -390,6 +395,26 @@ class RunStore:
                 (run_id, update_batch),
             ).fetchall()
         return {row["fact_key"] for row in rows}
+
+    def enable_watch(self, run_id: str, enabled: bool) -> None:
+        current = self.run(run_id)
+        with self.database.connection() as conn:
+            cursor = conn.execute(
+                "UPDATE runs SET watch_enabled=?, version=version+1, updated_at=? WHERE id=? AND version=?",
+                (int(enabled), time.time(), run_id, current["version"]),
+            )
+        if cursor.rowcount != 1:
+            raise RuntimeError("Concurrent run update detected. Retry the operation.")
+
+    def watched_completed_runs(self) -> list[str]:
+        with self.database.connection() as conn:
+            rows = conn.execute("SELECT id FROM runs WHERE watch_enabled=1 AND status='completed'").fetchall()
+        return [row["id"] for row in rows]
+
+    def document_hashes(self, run_id: str) -> set[str]:
+        with self.database.connection() as conn:
+            rows = conn.execute("SELECT content_hash FROM documents WHERE run_id=?", (run_id,)).fetchall()
+        return {row["content_hash"] for row in rows}
 
     def search_documents(self, run_id: str, query: str, limit: int = 5) -> list[dict[str, Any]]:
         query_embedding = deterministic_embedding(query)

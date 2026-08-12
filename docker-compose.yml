@@ -17,11 +17,14 @@ services:
     build: .
     environment:
       DATABASE_URL: postgresql://groundline:groundline@db:5432/groundline
+      GROUNDLINE_WATCH_DIR: /inbox
     ports:
       - "8000:8000"
     depends_on:
       db:
         condition: service_healthy
+    volumes:
+      - ./data/inbox:/inbox
 
   ui:
     build:

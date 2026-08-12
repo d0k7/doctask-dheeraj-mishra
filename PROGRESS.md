@@ -18,6 +18,7 @@ Log assumptions and decisions as you make them, not at the end. Newest entries o
 - (2026-08-11) Tightened Compose database health checks after pgvector accepted connections before the target database was queryable. API startup now waits for a successful SQL query, not just an open socket.
 - (2026-08-11) Added pgvector source retrieval with deterministic token-hash embeddings. This is a transparent offline fallback, not a claim of semantic retrieval; the provider boundary is ready for a model-backed replacement.
 - (2026-08-12) Extended the review desk with source-file upload, cited source search and file-based incremental updates. The update control remains unavailable until a run is committed, preserving the human gate.
+- (2026-08-12) Added watched-source polling for committed runs. Duplicate detection uses the exact normalized source-content hash already stored in the ledger, and a newly found file enters the same approval-gated incremental path as an API update.
 
 ## Cut list (secondary requirements 6 to 10)
 

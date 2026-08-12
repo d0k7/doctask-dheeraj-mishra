@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import os
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -10,6 +12,7 @@ from pydantic import BaseModel, Field
 from app.core import Database, RunStore, default_database_path
 from app.engine import InjectedFailure, RunEngine
 from app.ingest import extract_upload
+from app.watch import WatchService
 
 
 class SourceDocument(BaseModel):
@@ -33,12 +36,32 @@ class DecisionRequest(BaseModel):
 def create_app(database_path: str | None = None) -> FastAPI:
     store = RunStore(Database(database_path or default_database_path()))
     engine = RunEngine(store)
+    watch_service = WatchService(store, engine)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         app.state.store = store
         app.state.engine = engine
-        yield
+        app.state.watch_service = watch_service
+        stop = asyncio.Event()
+
+        async def watch_loop():
+            while not stop.is_set():
+                try:
+                    watch_service.scan_enabled_runs()
+                except Exception:
+                    pass
+                try:
+                    await asyncio.wait_for(stop.wait(), timeout=float(os.getenv("GROUNDLINE_WATCH_INTERVAL_SECONDS", "5")))
+                except asyncio.TimeoutError:
+                    continue
+
+        task = asyncio.create_task(watch_loop())
+        try:
+            yield
+        finally:
+            stop.set()
+            await task
 
     app = FastAPI(title="Groundline", version="0.1.0", lifespan=lifespan)
     app.add_middleware(
@@ -118,6 +141,23 @@ def create_app(database_path: str | None = None) -> FastAPI:
             raise HTTPException(404, str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
+
+    @app.post("/runs/{run_id}/watch")
+    def set_watch(run_id: str, enabled: bool = True) -> dict[str, Any]:
+        try:
+            store.enable_watch(run_id, enabled)
+            return {"run_id": run_id, "watch_enabled": enabled, "directory": str(watch_service.directory)}
+        except KeyError as exc:
+            raise HTTPException(404, str(exc)) from exc
+
+    @app.post("/runs/{run_id}/watch/scan")
+    def scan_watch(run_id: str) -> dict[str, Any]:
+        try:
+            return watch_service.scan(run_id)
+        except KeyError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
 
     @app.post("/runs/{run_id}/approvals")
     def approvals(run_id: str, payload: DecisionRequest) -> dict[str, Any]:

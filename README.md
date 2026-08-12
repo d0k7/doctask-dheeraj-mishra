@@ -13,7 +13,8 @@ Groundline turns a small pile of related vendor documents into a cited register,
 - `POST /runs/{run_id}/updates` creates a focused update batch. Only keys extracted from its new source are reconsidered; unchanged register-row hashes remain byte-identical, while contradictions become proposals for a human.
 - `GET /runs/{run_id}/search?query=...` retrieves cited source documents. PostgreSQL uses pgvector cosine distance; SQLite uses the same deterministic vector calculation for offline tests.
 - The React review desk accepts supported source-file uploads, surfaces the event trail and each approval decision, searches cited source material, and runs file-based incremental updates only after a committed run.
-- Nine offline tests prove kill and resume, concurrent isolation, prompt-injection handling, upload ingestion, and focused update behavior without a live model key.
+- A committed run can watch a local source folder for new files. Each unseen document starts one focused update batch, then pauses again for human approval before any register change is committed.
+- Twelve offline tests prove kill and resume, concurrent isolation, prompt-injection handling, upload ingestion, watched-source updates, and focused update behavior without a live model key.
 
 The accepted input format in this first slice is UTF-8 text documents. The extractor is deliberately conservative: only labelled facts become register rows, and every row has a source document plus a start and end character span. Unsupported prose is omitted rather than invented.
 
@@ -36,7 +37,7 @@ $env:PYTHONPATH = "backend"
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --app-dir backend --reload
 ```
 
-Create a run with `POST /runs` or upload source files through `POST /ingest/files`, start it through `POST /runs/{run_id}/execute`, inspect proposals at `GET /runs/{run_id}`, submit every per-item decision to `POST /runs/{run_id}/approvals`, then call `POST /runs/{run_id}/resume` to commit only approved register updates. Send new related sources to `POST /runs/{run_id}/updates` after a committed run. The MCP surface is available with `$env:PYTHONPATH="backend"; .\.venv\Scripts\python.exe -m app.mcp.server`.
+Create a run with `POST /runs` or upload source files through `POST /ingest/files`, start it through `POST /runs/{run_id}/execute`, inspect proposals at `GET /runs/{run_id}`, submit every per-item decision to `POST /runs/{run_id}/approvals`, then call `POST /runs/{run_id}/resume` to commit only approved register updates. Send new related sources to `POST /runs/{run_id}/updates` after a committed run. For watched updates, enable a committed run with `POST /runs/{run_id}/watch`, then place a supported file in `data/inbox/`. Docker mounts that folder at `/inbox`; `GROUNDLINE_WATCH_DIR` and `GROUNDLINE_WATCH_INTERVAL_SECONDS` configure another location or polling interval. The MCP surface is available with `$env:PYTHONPATH="backend"; .\.venv\Scripts\python.exe -m app.mcp.server`.
 
 Run the verification suite:
 
