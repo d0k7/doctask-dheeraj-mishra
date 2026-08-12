@@ -12,6 +12,7 @@ Groundline turns a small pile of related vendor documents into a cited register,
 - Embedded source instructions are detected and raised as `security_alert` proposals. They are never read as system instructions.
 - `POST /runs/{run_id}/updates` creates a focused update batch. Only keys extracted from its new source are reconsidered; unchanged register-row hashes remain byte-identical, while contradictions become proposals for a human.
 - `GET /runs/{run_id}/search?query=...` retrieves cited source documents. PostgreSQL uses pgvector cosine distance; SQLite uses the same deterministic vector calculation for offline tests.
+- The React review desk accepts supported source-file uploads, surfaces the event trail and each approval decision, searches cited source material, and runs file-based incremental updates only after a committed run.
 - Nine offline tests prove kill and resume, concurrent isolation, prompt-injection handling, upload ingestion, and focused update behavior without a live model key.
 
 The accepted input format in this first slice is UTF-8 text documents. The extractor is deliberately conservative: only labelled facts become register rows, and every row has a source document plus a start and end character span. Unsupported prose is omitted rather than invented.

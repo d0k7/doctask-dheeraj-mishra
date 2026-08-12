@@ -98,6 +98,27 @@ def create_app(database_path: str | None = None) -> FastAPI:
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
 
+    @app.post("/runs/{run_id}/updates/files")
+    async def incremental_file_update(run_id: str, files: list[UploadFile]) -> dict[str, Any]:
+        documents = []
+        for uploaded in files:
+            if not uploaded.filename:
+                raise HTTPException(422, "Every upload needs a filename.")
+            try:
+                documents.append({"filename": uploaded.filename, "content": extract_upload(uploaded.filename, await uploaded.read())})
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+            except Exception as exc:
+                raise HTTPException(422, f"Could not read {uploaded.filename}: {exc}") from exc
+        if not documents:
+            raise HTTPException(422, "Upload at least one source file.")
+        try:
+            return engine.update(run_id, documents)
+        except KeyError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+
     @app.post("/runs/{run_id}/approvals")
     def approvals(run_id: str, payload: DecisionRequest) -> dict[str, Any]:
         try:
