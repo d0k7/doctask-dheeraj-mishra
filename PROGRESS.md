@@ -16,6 +16,7 @@ Log assumptions and decisions as you make them, not at the end. Newest entries o
 - (2026-08-09) Incremental updates use a new document batch within the same run. Only keys present in that batch are re-evaluated; a changed value creates a conflict proposal instead of overwriting a committed row.
 - (2026-08-11) Adopted the installed official MCP SDK v2 API (`MCPServer`) after the old FastMCP import path failed. The four required tools are now registered and an end-to-end MCP run completes.
 - (2026-08-11) Tightened Compose database health checks after pgvector accepted connections before the target database was queryable. API startup now waits for a successful SQL query, not just an open socket.
+- (2026-08-11) Added pgvector source retrieval with deterministic token-hash embeddings. This is a transparent offline fallback, not a claim of semantic retrieval; the provider boundary is ready for a model-backed replacement.
 
 ## Cut list (secondary requirements 6 to 10)
 

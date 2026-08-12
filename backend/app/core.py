@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
+import re
 import sqlite3
 import time
 import uuid
@@ -26,6 +28,7 @@ STAGES = (
     "human_gate",
     "commit",
 )
+VECTOR_DIMENSIONS = 1536
 
 
 def stable_json(value: Any) -> str:
@@ -34,6 +37,25 @@ def stable_json(value: Any) -> str:
 
 def digest(value: Any) -> str:
     return hashlib.sha256(stable_json(value).encode("utf-8")).hexdigest()
+
+
+def deterministic_embedding(text: str) -> list[float]:
+    """Offline-safe hashing embedding used until a configured semantic provider is available."""
+    vector = [0.0] * VECTOR_DIMENSIONS
+    for token in re.findall(r"[\w'-]+", text.lower()):
+        token_hash = hashlib.sha256(token.encode("utf-8")).digest()
+        index = int.from_bytes(token_hash[:4], "big") % VECTOR_DIMENSIONS
+        vector[index] += 1.0 if token_hash[4] % 2 else -1.0
+    magnitude = math.sqrt(sum(value * value for value in vector))
+    return [value / magnitude for value in vector] if magnitude else vector
+
+
+def vector_literal(vector: list[float]) -> str:
+    return "[" + ",".join(f"{value:.8f}" for value in vector) + "]"
+
+
+def cosine_similarity(left: list[float], right: list[float]) -> float:
+    return sum(a * b for a, b in zip(left, right, strict=True))
 
 
 @dataclass(frozen=True)
@@ -75,6 +97,8 @@ class Database:
                     conn.execute("ALTER TABLE runs ADD COLUMN update_batch INTEGER NOT NULL DEFAULT 0")
                 if "update_batch" not in document_columns:
                     conn.execute("ALTER TABLE documents ADD COLUMN update_batch INTEGER NOT NULL DEFAULT 0")
+                if "embedding_json" not in document_columns:
+                    conn.execute("ALTER TABLE documents ADD COLUMN embedding_json TEXT")
 
 
 class _PostgresCompatibilityConnection:
@@ -125,6 +149,7 @@ SQLITE_SCHEMA = """
                     content_hash TEXT NOT NULL,
                     document_type TEXT,
                     update_batch INTEGER NOT NULL DEFAULT 0,
+                    embedding_json TEXT,
                     created_at REAL NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS facts (
@@ -190,6 +215,7 @@ POSTGRES_SCHEMA = """
                     document_type TEXT,
                     update_batch INTEGER NOT NULL DEFAULT 0,
                     embedding vector(1536),
+                    embedding_json TEXT,
                     created_at DOUBLE PRECISION NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS facts (
@@ -234,6 +260,7 @@ POSTGRES_SCHEMA = """
                 );
                 ALTER TABLE runs ADD COLUMN IF NOT EXISTS update_batch INTEGER NOT NULL DEFAULT 0;
                 ALTER TABLE documents ADD COLUMN IF NOT EXISTS update_batch INTEGER NOT NULL DEFAULT 0;
+                ALTER TABLE documents ADD COLUMN IF NOT EXISTS embedding_json TEXT;
 """
 
 
@@ -301,7 +328,19 @@ class RunStore:
                 "INSERT INTO documents(id,run_id,filename,content,content_hash,update_batch,created_at) VALUES(?,?,?,?,?,?,?)",
                 (document_id, run_id, item["filename"], content, hashlib.sha256(content.encode()).hexdigest(), update_batch, time.time()),
             )
+        self.set_embedding(document_id, deterministic_embedding(content))
         return document_id
+
+    def set_embedding(self, document_id: str, embedding: list[float]) -> None:
+        serialized = stable_json(embedding)
+        with self.database.connection() as conn:
+            if self.database.is_postgres:
+                conn.execute(
+                    "UPDATE documents SET embedding=?::vector, embedding_json=? WHERE id=?",
+                    (vector_literal(embedding), serialized, document_id),
+                )
+            else:
+                conn.execute("UPDATE documents SET embedding_json=? WHERE id=?", (serialized, document_id))
 
     def documents(self, run_id: str, update_batch: int | None = None) -> list[dict[str, Any]]:
         with self.database.connection() as conn:
@@ -351,6 +390,27 @@ class RunStore:
                 (run_id, update_batch),
             ).fetchall()
         return {row["fact_key"] for row in rows}
+
+    def search_documents(self, run_id: str, query: str, limit: int = 5) -> list[dict[str, Any]]:
+        query_embedding = deterministic_embedding(query)
+        with self.database.connection() as conn:
+            if self.database.is_postgres:
+                rows = conn.execute(
+                    "SELECT id,filename,content,1-(embedding <=> ?::vector) AS score FROM documents "
+                    "WHERE run_id=? AND embedding IS NOT NULL ORDER BY embedding <=> ?::vector LIMIT ?",
+                    (vector_literal(query_embedding), run_id, vector_literal(query_embedding), limit),
+                ).fetchall()
+                return [
+                    {"doc_id": row["id"], "filename": row["filename"], "score": float(row["score"]), "content": row["content"], "citation": {"doc_id": row["id"], "span": {"start": 0, "end": len(row["content"])}}}
+                    for row in rows
+                ]
+            rows = conn.execute("SELECT id,filename,content,embedding_json FROM documents WHERE run_id=?", (run_id,)).fetchall()
+        results = [
+            {"doc_id": row["id"], "filename": row["filename"], "score": cosine_similarity(query_embedding, json.loads(row["embedding_json"])), "content": row["content"], "citation": {"doc_id": row["id"], "span": {"start": 0, "end": len(row["content"])}}}
+            for row in rows
+            if row["embedding_json"]
+        ]
+        return sorted(results, key=lambda item: item["score"], reverse=True)[:limit]
 
     def add_proposal(self, run_id: str, proposal_type: str, payload: dict[str, Any]) -> str:
         proposal_id = str(uuid.uuid4())

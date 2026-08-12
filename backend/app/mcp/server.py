@@ -38,5 +38,11 @@ def export(run_id: str) -> dict:
     return engine.resume(run_id)
 
 
+@mcp.tool()
+def search_sources(run_id: str, query: str, limit: int = 5) -> dict:
+    """Retrieve the most relevant grounded source documents with citations."""
+    return {"query": query, "results": store.search_documents(run_id, query, limit)}
+
+
 if __name__ == "__main__":  # pragma: no cover
     mcp.run()

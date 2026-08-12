@@ -11,6 +11,7 @@ Groundline turns a small pile of related vendor documents into a cited register,
 - FastAPI and MCP expose matching ingest, review, approval and export actions.
 - Embedded source instructions are detected and raised as `security_alert` proposals. They are never read as system instructions.
 - `POST /runs/{run_id}/updates` creates a focused update batch. Only keys extracted from its new source are reconsidered; unchanged register-row hashes remain byte-identical, while contradictions become proposals for a human.
+- `GET /runs/{run_id}/search?query=...` retrieves cited source documents. PostgreSQL uses pgvector cosine distance; SQLite uses the same deterministic vector calculation for offline tests.
 - Nine offline tests prove kill and resume, concurrent isolation, prompt-injection handling, upload ingestion, and focused update behavior without a live model key.
 
 The accepted input format in this first slice is UTF-8 text documents. The extractor is deliberately conservative: only labelled facts become register rows, and every row has a source document plus a start and end character span. Unsupported prose is omitted rather than invented.
@@ -44,7 +45,7 @@ Run the verification suite:
 
 ## Architecture calls
 
-The graph is LangGraph because its topology is visible and executable, while the relational run ledger owns resumability and review semantics. A graph-only checkpoint can restore computation but is not a sufficient audit record for approvals or immutable output hashes. SQLite is the zero-config test adapter; Docker Compose runs the same store against PostgreSQL with pgvector. Embeddings are schema-ready but are not populated until the extraction model adapter is added, so vector retrieval is not yet a finished capability.
+The graph is LangGraph because its topology is visible and executable, while the relational run ledger owns resumability and review semantics. A graph-only checkpoint can restore computation but is not a sufficient audit record for approvals or immutable output hashes. SQLite is the zero-config test adapter; Docker Compose runs the same store against PostgreSQL with pgvector. Source embeddings are populated and searched now. The built-in provider is deterministic token hashing, which makes retrieval repeatable and free but lexical rather than semantic. A future model embedding provider can replace it without changing the store or API contract.
 
 No live LLM is in the proof path. The labelled-fact extractor proves the system’s safety and workflow behavior offline; a swappable model adapter is the next step for broad, mixed-format extraction. This is an intentional limitation, not a claim of general document understanding.
 

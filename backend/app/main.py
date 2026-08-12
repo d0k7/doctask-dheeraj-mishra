@@ -114,6 +114,17 @@ def create_app(database_path: str | None = None) -> FastAPI:
         except KeyError as exc:
             raise HTTPException(404, str(exc)) from exc
 
+    @app.get("/runs/{run_id}/search")
+    def search(run_id: str, query: str, limit: int = 5) -> dict[str, Any]:
+        if not query.strip():
+            raise HTTPException(422, "Search query cannot be blank.")
+        if not 1 <= limit <= 20:
+            raise HTTPException(422, "Search limit must be between 1 and 20.")
+        try:
+            return {"query": query, "results": store.search_documents(run_id, query, limit)}
+        except KeyError as exc:
+            raise HTTPException(404, str(exc)) from exc
+
     return app
 
 
