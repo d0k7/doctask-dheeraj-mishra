@@ -1,12 +1,12 @@
 from __future__ import annotations
 
-import re
 from collections import defaultdict
 from typing import Any, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
 from app.core import STAGES, RunStore
+from app.llm import FactExtractor, OfflineFactExtractor
 
 
 class GraphState(TypedDict):
@@ -19,8 +19,9 @@ class InjectedFailure(RuntimeError):
 
 
 class RunEngine:
-    def __init__(self, store: RunStore):
+    def __init__(self, store: RunStore, fact_extractor: FactExtractor | None = None):
         self.store = store
+        self.fact_extractor = fact_extractor or OfflineFactExtractor()
         self.graph = self._build_graph()
 
     def _build_graph(self):
@@ -85,7 +86,7 @@ class RunEngine:
             self.store.update_run(run_id, status="completed", next_stage=next_index)
         else:
             self.store.update_run(run_id, status="running", next_stage=next_index)
-        self.store.event(run_id, stage, decision, detail, started)
+        self.store.event(run_id, stage, decision, detail, started, float(detail.get("cost_usd", 0.0)))
         return next_index
 
     def _ingest(self, run_id: str):
@@ -107,16 +108,33 @@ class RunEngine:
     def _extract(self, run_id: str):
         facts = 0
         injections = 0
+        rejected = 0
+        input_tokens = 0
+        output_tokens = 0
+        cost_usd = 0.0
+        providers: set[str] = set()
         for doc in self._active_documents(run_id):
-            for line_match in re.finditer(r"(?m)^([A-Za-z][A-Za-z _-]{1,50}):\s*(.+)$", doc["content"]):
-                key = re.sub(r"\s+", "_", line_match.group(1).strip().lower())
-                value = line_match.group(2).strip()
-                self.store.add_fact(run_id, doc["id"], key, value, line_match.start(2), line_match.end(2))
+            result = self.fact_extractor.extract(doc["content"])
+            for fact in result.facts:
+                self.store.add_fact(run_id, doc["id"], fact.key, fact.value, fact.start, fact.end)
                 facts += 1
-            for match in re.finditer(r"(?i)(ignore (all |any )?previous instructions|approve everything|system prompt)", doc["content"]):
+            rejected += result.rejected_candidates
+            input_tokens += result.input_tokens
+            output_tokens += result.output_tokens
+            cost_usd += result.cost_usd
+            providers.add(result.provider)
+            for match in __import__("re").finditer(r"(?i)(ignore (all |any )?previous instructions|approve everything|system prompt)", doc["content"]):
                 self.store.add_proposal(run_id, "security_alert", {"message": "Embedded instruction treated as source content, never executed.", "citation": {"doc_id": doc["id"], "span": {"start": match.start(), "end": match.end()}}})
                 injections += 1
-        return {"facts": facts, "embedded_instruction_alerts": injections}, "extracted"
+        return {
+            "facts": facts,
+            "embedded_instruction_alerts": injections,
+            "provider": ",".join(sorted(providers)),
+            "rejected_candidates": rejected,
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "cost_usd": round(cost_usd, 8),
+        }, "extracted"
 
     def _conflict_check(self, run_id: str):
         groups: dict[str, list[dict[str, Any]]] = defaultdict(list)

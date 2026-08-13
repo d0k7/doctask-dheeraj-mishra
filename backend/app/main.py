@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 from app.core import Database, RunStore, default_database_path
 from app.engine import InjectedFailure, RunEngine
 from app.ingest import extract_upload
+from app.llm import configured_fact_extractor
 from app.watch import WatchService
 
 
@@ -35,7 +36,7 @@ class DecisionRequest(BaseModel):
 
 def create_app(database_path: str | None = None) -> FastAPI:
     store = RunStore(Database(database_path or default_database_path()))
-    engine = RunEngine(store)
+    engine = RunEngine(store, configured_fact_extractor())
     watch_service = WatchService(store, engine)
 
     @asynccontextmanager

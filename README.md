@@ -12,6 +12,7 @@ Groundline turns a small pile of related vendor documents into a cited register,
 - Embedded source instructions are detected and raised as `security_alert` proposals. They are never read as system instructions.
 - `POST /runs/{run_id}/updates` creates a focused update batch. Only keys extracted from its new source are reconsidered; unchanged register-row hashes remain byte-identical, while contradictions become proposals for a human.
 - `GET /runs/{run_id}/search?query=...` retrieves cited source documents. PostgreSQL uses pgvector cosine distance; SQLite uses the same deterministic vector calculation for offline tests.
+- When `GROQ_API_KEY` is configured, Groq adds fact extraction from unstructured vendor text. Every proposed fact must contain an exact quote found in its source before it enters the ledger. Invalid model candidates are dropped, and provider errors fall back to the offline labelled-fact extractor.
 - The React review desk accepts supported source-file uploads, surfaces the event trail and each approval decision, searches cited source material, and runs file-based incremental updates only after a committed run.
 - A committed run can watch a local source folder for new files. Each unseen document starts one focused update batch, then pauses again for human approval before any register change is committed.
 - Twelve offline tests prove kill and resume, concurrent isolation, prompt-injection handling, upload ingestion, watched-source updates, and focused update behavior without a live model key.
@@ -49,7 +50,7 @@ Run the verification suite:
 
 The graph is LangGraph because its topology is visible and executable, while the relational run ledger owns resumability and review semantics. A graph-only checkpoint can restore computation but is not a sufficient audit record for approvals or immutable output hashes. SQLite is the zero-config test adapter; Docker Compose runs the same store against PostgreSQL with pgvector. Source embeddings are populated and searched now. The built-in provider is deterministic token hashing, which makes retrieval repeatable and free but lexical rather than semantic. A future model embedding provider can replace it without changing the store or API contract.
 
-No live LLM is in the proof path. The labelled-fact extractor proves the system’s safety and workflow behavior offline; a swappable model adapter is the next step for broad, mixed-format extraction. This is an intentional limitation, not a claim of general document understanding.
+Groundline runs without a model key for offline tests. With `GROQ_API_KEY`, it uses `llama-3.3-70b-versatile` by default for wider text extraction while keeping citation validation and the human gate. The extract event records provider, token usage, and estimated provider cost. Groq is an extraction provider, not an embedding provider, so the deterministic pgvector-compatible retrieval remains the reproducible fallback.
 
 ## Synthetic scenarios
 

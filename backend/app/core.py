@@ -309,11 +309,11 @@ class RunStore:
         if cursor.rowcount != 1:
             raise RuntimeError("Concurrent run update detected. Retry the operation.")
 
-    def event(self, run_id: str, stage: str, decision: str, detail: dict[str, Any], started: float) -> None:
+    def event(self, run_id: str, stage: str, decision: str, detail: dict[str, Any], started: float, cost_usd: float = 0.0) -> None:
         with self.database.connection() as conn:
             conn.execute(
                 "INSERT INTO run_events(run_id,stage,decision,detail_json,duration_ms,cost_usd,created_at) VALUES(?,?,?,?,?,?,?)",
-                (run_id, stage, decision, stable_json(detail), int((time.perf_counter() - started) * 1000), 0.0, time.time()),
+                (run_id, stage, decision, stable_json(detail), int((time.perf_counter() - started) * 1000), cost_usd, time.time()),
             )
 
     def events(self, run_id: str) -> list[dict[str, Any]]:

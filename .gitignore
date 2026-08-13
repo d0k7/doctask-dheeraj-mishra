@@ -4,6 +4,7 @@ __pycache__/
 *.py[cod]
 *.tsbuildinfo
 *.db
+*.egg-info/
 .groundline/
 .env
 frontend/node_modules/

@@ -1,6 +1,7 @@
 """MCP mirror of the REST interface. Start with: python -m app.mcp.server"""
 from app.core import Database, RunStore, default_database_path
 from app.engine import RunEngine
+from app.llm import configured_fact_extractor
 
 try:
     from mcp.server import MCPServer
@@ -9,7 +10,7 @@ except ImportError as exc:  # pragma: no cover
 
 
 store = RunStore(Database(default_database_path()))
-engine = RunEngine(store)
+engine = RunEngine(store, configured_fact_extractor())
 mcp = MCPServer("groundline", description="Grounded, review-gated document analysis.")
 
 

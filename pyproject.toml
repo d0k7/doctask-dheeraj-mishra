@@ -12,6 +12,8 @@ dependencies = [
   "mcp>=2.0,<3",
   "python-multipart>=0.0.32,<1",
   "pypdf>=6.0,<7",
+  "groq>=0.31,<1",
+  "python-dotenv>=1.1,<2",
 ]
 
 [build-system]
