@@ -1,4 +1,8 @@
 from concurrent.futures import ThreadPoolExecutor
+import os
+from pathlib import Path
+import subprocess
+import sys
 
 import pytest
 
@@ -67,7 +71,7 @@ def test_concurrent_runs_are_isolated(tmp_path):
     with ThreadPoolExecutor(max_workers=2) as pool:
         states = list(pool.map(engine.execute, run_ids))
     assert {state["run"]["status"] for state in states} == {"awaiting_approval"}
-    assert all(len(engine.store.events(run_id)) == 8 for run_id in run_ids)
+    assert all(len(engine.store.events(run_id)) >= 7 for run_id in run_ids)
     completed = [decide_everything(engine, run_id) for run_id in run_ids]
     assert all(state["run"]["status"] == "completed" for state in completed)
 
@@ -89,3 +93,114 @@ def test_incremental_update_only_touches_affected_register_keys(tmp_path):
     assert after["vendor"] == before["vendor"]
     assert after["monthly_fee"] == before["monthly_fee"]
     assert "effective_date" in after
+
+
+def test_user_supplied_rule_creates_a_cited_finding(tmp_path):
+    engine = make_engine(tmp_path)
+    run_id = engine.store.create_run(
+        {
+            "documents": document_set(include_amendment=True),
+            "rules": [
+                {
+                    "id": "fee-consistency",
+                    "description": "The monthly fee must be consistent across the contract corpus.",
+                    "fact_key": "monthly_fee",
+                    "mode": "consistent",
+                }
+            ],
+        }
+    )
+
+    state = engine.execute(run_id)
+
+    finding = next(item for item in state["proposals"] if item["proposal_type"] == "finding")
+    assert finding["payload"]["rule_id"] == "fee-consistency"
+    assert len(finding["payload"]["citations"]) == 3
+    assert next(event for event in state["events"] if event["stage"] == "rules_check")["decision"] == "continue"
+
+
+def test_unknown_classification_routes_directly_to_human_review(tmp_path):
+    engine = make_engine(tmp_path)
+    run_id = engine.store.create_run(
+        {
+            "documents": [{"filename": "notes.txt", "content": "A handwritten note with no supported document type."}],
+            "rules": [],
+        }
+    )
+
+    state = engine.execute(run_id)
+
+    assert state["run"]["status"] == "awaiting_approval"
+    assert [event["stage"] for event in state["events"]] == ["ingest", "classify", "extract", "human_gate"]
+    assert next(event for event in state["events"] if event["stage"] == "classify")["decision"] == "skip_unknown"
+    assert any(item["proposal_type"] == "classification_gap" for item in state["proposals"])
+
+
+def test_required_rule_reports_an_absent_fact(tmp_path):
+    engine = make_engine(tmp_path)
+    run_id = engine.store.create_run(
+        {
+            "documents": [{"filename": "contract.txt", "content": "Document: Contract\nVendor: Northstar Forge\n"}],
+            "rules": [
+                {
+                    "id": "termination-required",
+                    "description": "Every contract must include a termination notice.",
+                    "fact_key": "termination_notice",
+                    "mode": "required",
+                }
+            ],
+        }
+    )
+
+    state = engine.execute(run_id)
+
+    finding = next(item for item in state["proposals"] if item["proposal_type"] == "finding")
+    assert finding["payload"]["rule_id"] == "termination-required"
+    assert "No supported termination_notice fact" in finding["payload"]["message"]
+
+
+def test_real_process_exit_and_new_process_resume(tmp_path):
+    database_path = tmp_path / "process-resume.db"
+    backend_path = Path(__file__).resolve().parents[2]
+    environment = os.environ.copy()
+    environment["PYTHONPATH"] = str(backend_path)
+    document_literal = repr(document_set(include_amendment=True))
+    first = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "from app.core import Database, RunStore; from app.engine import RunEngine; "
+                f"store = RunStore(Database({str(database_path)!r})); "
+                f"run_id = store.create_run({{'documents': {document_literal}, 'rules': []}}); "
+                "print(run_id, flush=True); RunEngine(store).execute(run_id, failure_after_nodes=3)"
+            ),
+        ],
+        capture_output=True,
+        text=True,
+        env=environment,
+        check=False,
+    )
+    assert first.returncode != 0
+    run_id = first.stdout.strip()
+    assert run_id
+
+    second = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "from app.core import Database, RunStore; from app.engine import RunEngine; "
+                f"store = RunStore(Database({str(database_path)!r})); engine = RunEngine(store); "
+                f"state = engine.resume({run_id!r}); "
+                "engine.decide(state['run']['id'], [{'proposal_id': item['id'], 'approved': True} for item in state['proposals']]); "
+                f"print(engine.resume({run_id!r})['run']['status'])"
+            ),
+        ],
+        capture_output=True,
+        text=True,
+        env=environment,
+        check=False,
+    )
+    assert second.returncode == 0, second.stderr
+    assert second.stdout.strip() == "completed"

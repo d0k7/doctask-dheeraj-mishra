@@ -24,6 +24,15 @@ Vendor: Northstar Forge
 Monthly fee: USD 5,000
 Payment terms: Net 30`;
 
+const initialRules = JSON.stringify([
+  {
+    id: "monthly-fee-consistency",
+    description: "The invoice amount must reflect the current agreed monthly fee.",
+    fact_key: "monthly_fee",
+    mode: "consistent",
+  },
+], null, 2);
+
 function splitSources(text: string) {
   return text.split(/\n---\s*([^\n]+)\s*---\n/g).reduce<{ filename: string; content: string }[]>((all, part, index, source) => {
     if (index === 0) return [{ filename: "contract.txt", content: part }];
@@ -37,6 +46,7 @@ const citationText = (citation: Citation) => `${citation.doc_id}:${citation.span
 
 function App() {
   const [sources, setSources] = useState(initial);
+  const [rules, setRules] = useState(initialRules);
   const [state, setState] = useState<RunState | null>(null);
   const [files, setFiles] = useState<File[]>([]);
   const [updateFiles, setUpdateFiles] = useState<File[]>([]);
@@ -51,13 +61,22 @@ function App() {
     if (!response.ok) throw new Error(await response.text());
     return response.json();
   };
+  const parsedRules = () => {
+    try {
+      const value: unknown = JSON.parse(rules);
+      if (!Array.isArray(value)) throw new Error("Rules must be a JSON array.");
+      return value;
+    } catch (reason) {
+      throw new Error(reason instanceof Error ? `Rules are invalid: ${reason.message}` : "Rules are invalid JSON.");
+    }
+  };
   const refresh = async (id: string) => setState(await call(`/runs/${id}`));
   const run = async (runId: string) => setState(await call(`/runs/${runId}/execute`, { method: "POST" }));
 
   async function startFromText() {
     try {
       setBusy(true); setError(""); setResults([]);
-      const created = await call("/runs", { method: "POST", body: JSON.stringify({ documents: splitSources(sources) }) });
+      const created = await call("/runs", { method: "POST", body: JSON.stringify({ documents: splitSources(sources), rules: parsedRules() }) });
       await run(created.run_id);
       setNotice("Analysis complete. Review every proposed item before it can commit.");
     } catch (reason) { setError(reason instanceof Error ? reason.message : "Could not start run."); }
@@ -69,6 +88,7 @@ function App() {
     try {
       setBusy(true); setError(""); setResults([]);
       const form = new FormData(); selected.forEach(file => form.append("files", file));
+      form.append("rules_json", JSON.stringify(parsedRules()));
       const response = await fetch(`${API}/ingest/files`, { method: "POST", body: form });
       if (!response.ok) throw new Error(await response.text());
       const created = await response.json();
@@ -132,6 +152,7 @@ function App() {
     <section className="intake">
       <div><p className="eyebrow">New analysis</p><h2>Bring a related document pile</h2><label className="upload">Upload TXT, MD, HTML, JSON, CSV or PDF<input type="file" multiple accept=".txt,.md,.html,.htm,.json,.csv,.pdf" onChange={chooseSources} /></label></div>
       <label>Or paste labelled source documents. Separate files with <code>--- filename ---</code>.<textarea value={sources} onChange={event => setSources(event.target.value)} /></label>
+      <label>Rules to check (JSON). Supported modes: <code>consistent</code> and <code>required</code>.<textarea value={rules} onChange={event => setRules(event.target.value)} /></label>
       <button onClick={startFromText} disabled={busy}>Run pasted analysis</button>
       <p className="notice">{notice}</p>{error && <output>{error}</output>}
     </section>

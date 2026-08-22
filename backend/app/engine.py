@@ -12,6 +12,7 @@ from app.llm import FactExtractor, OfflineFactExtractor
 class GraphState(TypedDict):
     run_id: str
     failure_after_nodes: int | None
+    route: str
 
 
 class InjectedFailure(RuntimeError):
@@ -29,8 +30,26 @@ class RunEngine:
         for stage in STAGES:
             graph.add_node(stage, lambda state, stage=stage: self._graph_node(state, stage))
         graph.add_edge(START, "ingest")
-        for before, after in zip(STAGES, STAGES[1:]):
-            graph.add_edge(before, after)
+        graph.add_edge("ingest", "classify")
+        graph.add_conditional_edges(
+            "classify",
+            lambda state: state.get("route", "continue"),
+            {"continue": "extract", "skip_unknown": "extract"},
+        )
+        graph.add_conditional_edges(
+            "extract",
+            lambda state: state.get("route", "continue"),
+            {"continue": "conflict_check", "escalate_human": "human_gate"},
+        )
+        graph.add_edge("conflict_check", "synthesize")
+        graph.add_edge("synthesize", "rules_check")
+        graph.add_conditional_edges(
+            "rules_check",
+            lambda state: state.get("route", "continue"),
+            {"continue": "findings", "skip_unchanged": "human_gate"},
+        )
+        graph.add_edge("findings", "human_gate")
+        graph.add_edge("human_gate", "commit")
         graph.add_edge("commit", END)
         return graph.compile()
 
@@ -46,7 +65,7 @@ class RunEngine:
         completed = self._execute_stage(state["run_id"], stage)
         if state.get("failure_after_nodes") == completed:
             raise InjectedFailure(f"Process stopped after {completed} completed nodes")
-        return {}
+        return {"route": self.store.events(state["run_id"])[-1]["decision"]}
 
     def execute(self, run_id: str, failure_after_nodes: int | None = None) -> dict[str, Any]:
         run = self.store.run(run_id)
@@ -98,12 +117,33 @@ class RunEngine:
 
     def _classify(self, run_id: str):
         counts: dict[str, int] = defaultdict(int)
+        unknown_documents = []
         for doc in self._active_documents(run_id):
             content = doc["content"].lower()
             document_type = "amendment" if "amendment" in content else "invoice" if "invoice" in content else "contract" if "contract" in content else "unknown"
             self.store.set_type(doc["id"], document_type)
             counts[document_type] += 1
-        return {"types": dict(counts)}, "classified"
+            if document_type == "unknown":
+                citation = {"doc_id": doc["id"], "span": {"start": 0, "end": len(doc["content"])}}
+                self.store.add_proposal(
+                    run_id,
+                    "classification_gap",
+                    {
+                        "message": "This source could not be classified safely and was not extracted.",
+                        "citation": citation,
+                    },
+                )
+                for match in __import__("re").finditer(r"(?i)(ignore (all |any )?previous instructions|approve everything|system prompt)", doc["content"]):
+                    self.store.add_proposal(
+                        run_id,
+                        "security_alert",
+                        {
+                            "message": "Embedded instruction treated as source content, never executed.",
+                            "citation": {"doc_id": doc["id"], "span": {"start": match.start(), "end": match.end()}},
+                        },
+                    )
+                unknown_documents.append(doc["filename"])
+        return {"types": dict(counts), "unknown_documents": unknown_documents}, "skip_unknown" if unknown_documents else "continue"
 
     def _extract(self, run_id: str):
         facts = 0
@@ -113,7 +153,8 @@ class RunEngine:
         output_tokens = 0
         cost_usd = 0.0
         providers: set[str] = set()
-        for doc in self._active_documents(run_id):
+        supported_documents = [doc for doc in self._active_documents(run_id) if doc["document_type"] != "unknown"]
+        for doc in supported_documents:
             result = self.fact_extractor.extract(doc["content"])
             for fact in result.facts:
                 self.store.add_fact(run_id, doc["id"], fact.key, fact.value, fact.start, fact.end)
@@ -126,6 +167,17 @@ class RunEngine:
             for match in __import__("re").finditer(r"(?i)(ignore (all |any )?previous instructions|approve everything|system prompt)", doc["content"]):
                 self.store.add_proposal(run_id, "security_alert", {"message": "Embedded instruction treated as source content, never executed.", "citation": {"doc_id": doc["id"], "span": {"start": match.start(), "end": match.end()}}})
                 injections += 1
+        if not facts:
+            for doc in supported_documents:
+                citation = {"doc_id": doc["id"], "span": {"start": 0, "end": len(doc["content"])}}
+                self.store.add_proposal(
+                    run_id,
+                    "extraction_gap",
+                    {
+                        "message": "No supported facts were extracted from this source. Review it before treating the run as complete.",
+                        "citation": citation,
+                    },
+                )
         return {
             "facts": facts,
             "embedded_instruction_alerts": injections,
@@ -134,7 +186,7 @@ class RunEngine:
             "input_tokens": input_tokens,
             "output_tokens": output_tokens,
             "cost_usd": round(cost_usd, 8),
-        }, "extracted"
+        }, "escalate_human" if not facts else "continue"
 
     def _conflict_check(self, run_id: str):
         groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -169,14 +221,48 @@ class RunEngine:
 
     def _rules_check(self, run_id: str):
         facts = self.store.facts(run_id)
-        if "monthly_fee" not in self._touched_keys(run_id):
-            return {"findings": 0, "skipped": "monthly_fee unchanged"}, "skip_unchanged"
-        fee_values = [f for f in facts if f["fact_key"] == "monthly_fee"]
+        rules = self.store.run(run_id)["inputs"].get("rules", [])
+        if not rules:
+            return {"findings": 0, "skipped": "no user-supplied rules"}, "skip_unchanged"
+        touched = self._touched_keys(run_id)
         findings = 0
-        if len({f["fact_value"] for f in fee_values}) > 1:
-            self.store.add_proposal(run_id, "finding", {"rule": "Invoice amount must reflect the current agreed monthly fee.", "message": "Monthly fee values disagree across the source corpus.", "citations": [f["citation"] for f in fee_values]})
-            findings += 1
-        return {"findings": findings}, "finding" if findings else "no_findings"
+        evaluated = 0
+        skipped = []
+        for rule in rules:
+            fact_key = rule["fact_key"]
+            if rule["mode"] != "required" and fact_key not in touched:
+                skipped.append(rule["id"])
+                continue
+            evaluated += 1
+            matching_facts = [fact for fact in facts if fact["fact_key"] == fact_key]
+            citations = [fact["citation"] for fact in matching_facts]
+            if rule["mode"] == "consistent" and len({fact["fact_value"] for fact in matching_facts}) > 1:
+                self.store.add_proposal(
+                    run_id,
+                    "finding",
+                    {
+                        "rule_id": rule["id"],
+                        "rule": rule["description"],
+                        "message": f"{fact_key} has conflicting values across the source corpus.",
+                        "citations": citations,
+                    },
+                )
+                findings += 1
+            if rule["mode"] == "required" and not matching_facts:
+                self.store.add_proposal(
+                    run_id,
+                    "finding",
+                    {
+                        "rule_id": rule["id"],
+                        "rule": rule["description"],
+                        "message": f"No supported {fact_key} fact was found in the active source batch.",
+                        "citations": citations,
+                    },
+                )
+                findings += 1
+        if not evaluated:
+            return {"findings": findings, "skipped_rules": skipped}, "skip_unchanged"
+        return {"findings": findings, "evaluated_rules": evaluated, "skipped_rules": skipped}, "continue"
 
     def _findings(self, run_id: str):
         proposals = self.store.proposals(run_id)

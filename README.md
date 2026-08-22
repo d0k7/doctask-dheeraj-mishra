@@ -4,7 +4,7 @@ Groundline turns a small pile of related vendor documents into a cited register,
 
 ## What works today
 
-- A real LangGraph StateGraph drives named `ingest -> classify -> extract -> conflict_check -> synthesize -> rules_check -> findings -> human_gate -> commit` stages.
+- A real LangGraph StateGraph drives named `ingest -> classify -> extract -> conflict_check -> synthesize -> rules_check -> findings -> human_gate -> commit` stages. It routes unknown sources to a documented skip decision, routes unsupported extraction to human review, and skips unchanged consistency rules on incremental updates.
 - Every stage decision is logged to `run_events` with duration and cost fields.
 - The durable run ledger persists source documents, facts with exact character spans, proposals, approvals and register-row hashes. Restarting the same `run_id` resumes from the next unfinished stage.
 - A human or a script can approve and reject proposals independently. A rejected finding does not discard approved register rows.
@@ -15,9 +15,9 @@ Groundline turns a small pile of related vendor documents into a cited register,
 - When `GROQ_API_KEY` is configured, Groq adds fact extraction from unstructured vendor text. Every proposed fact must contain an exact quote found in its source before it enters the ledger. Invalid model candidates are dropped, and provider errors fall back to the offline labelled-fact extractor.
 - The React review desk accepts supported source-file uploads, surfaces the event trail and each approval decision, searches cited source material, and runs file-based incremental updates only after a committed run.
 - A committed run can watch a local source folder for new files. Each unseen document starts one focused update batch, then pauses again for human approval before any register change is committed.
-- Twelve offline tests prove kill and resume, concurrent isolation, prompt-injection handling, upload ingestion, watched-source updates, and focused update behavior without a live model key.
+- Eighteen offline tests prove real process restart and resume, concurrent isolation, prompt-injection handling, configurable rules, upload ingestion, watched-source updates, and focused update behavior without a live model key.
 
-The accepted input format in this first slice is UTF-8 text documents. The extractor is deliberately conservative: only labelled facts become register rows, and every row has a source document plus a start and end character span. Unsupported prose is omitted rather than invented.
+The accepted input formats in this first slice are UTF-8 TXT, Markdown, CSV, JSON, HTML and text-extractable PDF documents. The extractor is deliberately conservative: only labelled facts become register rows, and every row has a source document plus a start and end character span. Unsupported prose is omitted rather than invented. DOCX and image-only PDF ingestion are intentionally not claimed.
 
 ## Run locally
 
@@ -38,7 +38,7 @@ $env:PYTHONPATH = "backend"
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --app-dir backend --reload
 ```
 
-Create a run with `POST /runs` or upload source files through `POST /ingest/files`, start it through `POST /runs/{run_id}/execute`, inspect proposals at `GET /runs/{run_id}`, submit every per-item decision to `POST /runs/{run_id}/approvals`, then call `POST /runs/{run_id}/resume` to commit only approved register updates. Send new related sources to `POST /runs/{run_id}/updates` after a committed run. For watched updates, enable a committed run with `POST /runs/{run_id}/watch`, then place a supported file in `data/inbox/`. Docker mounts that folder at `/inbox`; `GROUNDLINE_WATCH_DIR` and `GROUNDLINE_WATCH_INTERVAL_SECONDS` configure another location or polling interval. The MCP surface is available with `$env:PYTHONPATH="backend"; .\.venv\Scripts\python.exe -m app.mcp.server`.
+Create a run with `POST /runs` or upload source files through `POST /ingest/files`, start it through `POST /runs/{run_id}/execute`, inspect proposals at `GET /runs/{run_id}`, submit every per-item decision to `POST /runs/{run_id}/approvals`, then call `POST /runs/{run_id}/resume` to commit only approved register updates. A run can include declarative `rules` with `consistent` or `required` modes, so a new playbook rule is input data rather than a code change. Send new related sources to `POST /runs/{run_id}/updates` after a committed run. For watched updates, enable a committed run with `POST /runs/{run_id}/watch`, then place a supported file in `data/inbox/`. Docker mounts that folder at `/inbox`; `GROUNDLINE_WATCH_DIR` and `GROUNDLINE_WATCH_INTERVAL_SECONDS` configure another location or polling interval. The MCP surface is available with `$env:PYTHONPATH="backend"; .\.venv\Scripts\python.exe -m app.mcp.server`.
 
 Run the verification suite:
 
