@@ -58,4 +58,4 @@ Groundline runs without a model key for offline tests. With `GROQ_API_KEY`, it u
 
 ## Separate assigned SuperDocs build
 
-The public pull-request-ready implementation lives at `superdocs-builds/use-cases/d0k7/in-game-text-localization-kit`. It creates localization kits, validates returned translations locally, then uses the documented SuperDocs upload, review, approval and export workflow.
+The public pull-request-ready implementation lives at `superdocs-builds/use-cases/d0k7/in-game-text-localization-kit`. It creates localization kits, validates returned translations locally, then uses the documented SuperDocs document handoff, review, approval and export workflow.
