@@ -79,7 +79,3 @@ flowchart LR
 - Kitline is a focused handoff tool, not a full translation-management system. CSV, XLIFF and Google Sheets imports are not implemented.
 - Kitline's display-width check is a preflight signal, not real game-font or device rendering.
 - The work is locally runnable. No public deployment, recording or demo video is included in this late package.
-
-## Copy for a late-submission email
-
-Use the exact draft in `LATE_SUBMISSION_EMAIL.md`. Keep the email short, ask whether the closed form can still be reopened or whether this email package can be accepted, and include the two repository links.
